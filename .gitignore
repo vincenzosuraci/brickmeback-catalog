@@ -1,0 +1,5 @@
+csv/
+catalog.sqlite
+catalog.sqlite.gz
+catalog.json
+__pycache__/

@@ -1,0 +1,66 @@
+# Builds the BrickMeBack offline catalog from the Rebrickable CSV downloads
+# once a month and publishes it as the assets of a GitHub Release:
+#   https://github.com/<owner>/<repo>/releases/latest/download/catalog.sqlite.gz
+#   https://github.com/<owner>/<repo>/releases/latest/download/catalog.json
+# The app checks catalog.json and downloads the new catalog when it changes.
+name: Build catalog
+
+on:
+  schedule:
+    - cron: "17 3 2 * *"   # 2nd of every month, 03:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download Rebrickable CSV files
+        run: |
+          mkdir -p csv
+          for n in colors parts sets themes inventories inventory_parts inventory_minifigs \
+                   inventory_sets elements part_relationships; do
+            curl -fsSL --retry 3 -o "csv/$n.csv.gz" "https://cdn.rebrickable.com/media/downloads/$n.csv.gz"
+          done
+
+      - name: Build catalog
+        run: python tools/build_catalog.py --csv-dir csv --out catalog.sqlite
+
+      - name: Describe catalog
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, sqlite3
+          db = sqlite3.connect("catalog.sqlite")
+          meta = dict(db.execute("SELECT key, value FROM meta"))
+          counts = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("sets", "parts", "set_parts")}
+          gz = open("catalog.sqlite.gz", "rb").read()
+          info = {
+              "built_at": meta["built_at"],
+              "schema_version": int(meta["schema_version"]),
+              "size": len(gz),
+              "sha256": hashlib.sha256(gz).hexdigest(),
+              "counts": counts,
+              "source": "Rebrickable (https://rebrickable.com)",
+          }
+          json.dump(info, open("catalog.json", "w"), indent=2)
+          print(json.dumps(info, indent=2))
+          PY
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="catalog-$(date -u +%Y-%m-%d)"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" catalog.sqlite.gz catalog.json \
+            --title "Catalogo $(date -u +%Y-%m-%d)" \
+            --notes "Catalogo offline di BrickMeBack. Dati: Rebrickable (https://rebrickable.com)." \
+            --latest
